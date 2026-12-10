@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>투두</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="투두">
+<style>
+:root{--bg:#fffefb;--fg:#1c1c1e;--sub:#8e8e93;--line:#e8e6df;--accent:#d99a00}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1c1e;--fg:#f2f2f7;--line:#38383a;--accent:#ffd60a}}
+:root[data-theme="light"]{--bg:#fffefb;--fg:#1c1c1e;--line:#e8e6df;--accent:#d99a00}
+:root[data-theme="dark"]{--bg:#1c1c1e;--fg:#f2f2f7;--line:#38383a;--accent:#ffd60a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
+main{max-width:560px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 20px calc(80px + env(safe-area-inset-bottom))}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:4px}
+h1{font-size:32px;margin:0}
+#status{color:var(--sub);font-size:13px;min-height:19px;margin:0}
+</style>
+<header>
+  <h1>투두</h1>
+  <div class="actions"><button type="button" id="share">오늘 공유</button><button type="button" id="pdf">전체 PDF</button></div>
+</header>
+<p id="status" role="status"></p>
+<style>
+h2{font-size:15px;margin:22px 0 4px;color:var(--sub);font-weight:600}
+h2.today{color:var(--accent);font-size:19px}
+ul{list-style:none;margin:0;padding:0}
+li,form{display:flex;align-items:flex-start;gap:10px;border-bottom:1px solid var(--line);padding:8px 0}
+.check{flex:none;width:24px;height:24px;border-radius:50%;border:1.5px solid var(--sub);background:transparent;padding:0;cursor:pointer;color:var(--bg);font-size:14px;line-height:1}
+li.done .check{background:var(--accent);border-color:var(--accent)}
+.text{flex:1;min-width:0;border:0;background:transparent;color:var(--fg);font:inherit;padding:0;outline:0;resize:none;overflow:hidden;height:25px}
+li.done .text{text-decoration:line-through;color:var(--sub)}
+.plus{flex:none;width:24px;text-align:center;color:var(--sub)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+<div id="list"></div>
+</main>
+<style>
+main{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;padding-top:0;padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:1;background:var(--bg);padding:calc(12px + env(safe-area-inset-top)) 0 8px;margin:0}
+.actions{display:flex;gap:6px}
+.actions button{font:inherit;font-size:14px;color:var(--accent);background:transparent;border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+#list{flex:1;display:flex;flex-direction:column;justify-content:flex-end}
+#list.cal{justify-content:flex-start}
+#list>*{flex:none}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:2}
+nav button{flex:1;font:inherit;font-size:15px;color:var(--sub);background:transparent;border:0;padding:16px;cursor:pointer}
+nav button[aria-pressed="true"]{color:var(--accent);font-weight:700}
+.month{display:flex;align-items:center;justify-content:space-between;font-weight:700}
+.month button{font:inherit;font-size:22px;color:var(--accent);background:transparent;border:0;padding:6px 16px;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;gap:2px}
+.grid span{color:var(--sub);font-size:13px;padding:4px 0}
+.grid button{position:relative;font:inherit;color:var(--fg);background:transparent;border:0;border-radius:10px;height:44px;padding:0;cursor:pointer}
+.grid button.now{color:var(--accent);font-weight:700}
+.grid button.picked{background:var(--accent);color:var(--bg)}
+.grid button.has::after{content:"";position:absolute;left:50%;bottom:4px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:currentColor}
+</style>
+<nav>
+  <button type="button" id="tab-list" aria-pressed="true">할 일</button>
+  <button type="button" id="tab-cal" aria-pressed="false">캘린더</button>
+</nav>
+<script>
+const $list = document.getElementById('list'), $status = document.getElementById('status');
+const KEY = 'todo-memo-v1';
+let items = {}, ready = false, composing = false, pending = false, rendering = false;
+let shownDay = '';
+const drafts = {};
+
+const iso = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+function label(day){
+  const [y,m,d] = day.split('-').map(Number), date = new Date(y,m-1,d), now = new Date();
+  const base = (y !== now.getFullYear() ? y+'년 ' : '') + m+'월 '+d+'일 ('+'일월화수목금토'[date.getDay()]+')';
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate()+1);
+  return day === iso(now) ? '오늘 · '+base : day === iso(next) ? '내일 · '+base : base;
+}
+
+function save(){
+  try { localStorage.setItem(KEY, JSON.stringify(items)); $status.textContent = ''; }
+  catch(e) { $status.textContent = '저장이 안 됐어요. 저장 공간을 확인해 주세요.'; }
+}
+
+function add(day){
+  const text = (drafts[day] || '').trim();
+  if (!text || !ready) return;
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+  items[id] = {day, text, done:false, at:Date.now()};
+  drafts[day] = '';
+  save(); render();
+}
+
+function el(tag, props){ return Object.assign(document.createElement(tag), props); }
+function field(key, value, placeholder){
+  const t = el('textarea', {className:'text', rows:1, value, placeholder, disabled:!ready});
+  t.dataset.key = key; t.enterKeyHint = 'done'; t.setAttribute('aria-label', placeholder);
+  return t;
+}
+function grow(t){ t.style.height = '25px'; t.style.height = Math.max(25, t.scrollHeight) + 'px'; }
+
+let view = 'list', picked = '', month = null;
+const addDays = n => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)); };
+const toBottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
+
+function section(day, today){
+    $list.append(el('h2', {textContent:label(day), className: day === today ? 'today' : ''}));
+    const ul = el('ul', {});
+    Object.entries(items).filter(([,i]) => i.day === day).sort((x,y) => x[1].at - y[1].at).forEach(([id,i]) => {
+      const li = el('li', {className: i.done ? 'done' : ''});
+      const b = el('button', {className:'check', type:'button', textContent: i.done ? '✓' : '', disabled:!ready});
+      b.setAttribute('aria-label', i.done ? '완료 취소' : '완료'); b.setAttribute('aria-pressed', i.done);
+      b.onclick = () => { items[id] = {...items[id], done:!items[id].done}; save(); render(); };
+      const t = field(id, i.text, '할 일');
+      t.oninput = () => { grow(t); if (!items[id]) return; items[id] = {...items[id], text:t.value}; };
+      t.onchange = () => { if (!items[id]) return; if (!t.value.trim()) delete items[id]; save(); render(); };
+      t.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); t.blur(); } };
+      li.append(b, t); ul.append(li);
+    });
+    const form = el('form', {});
+    const t = field('new-'+day, drafts[day] || '', '할 일 적기');
+    t.oninput = () => {
+      if (t.value.includes('\n')) { drafts[day] = t.value.replace(/\n/g,''); t.value = drafts[day]; add(day); return; }
+      drafts[day] = t.value; grow(t);
+    };
+    t.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(day); } };
+    t.onblur = () => { if (!rendering) setTimeout(() => add(day), 0); };
+    form.onsubmit = e => { e.preventDefault(); add(day); };
+    form.append(el('span', {className:'plus', textContent:'+'}), t);
+    $list.append(ul);
+    if (day >= today) $list.append(form);
+  }
+
+function calendar(today){
+  const y = month.getFullYear(), m = month.getMonth();
+  const bar = el('div', {className:'month'});
+  const move = (n, name) => { const b = el('button', {type:'button', textContent: n < 0 ? '‹' : '›'}); b.setAttribute('aria-label', name); b.onclick = () => { month = new Date(y, m + n, 1); render(); }; return b; };
+  bar.append(move(-1, '이전 달'), el('span', {textContent: y + '년 ' + (m+1) + '월'}), move(1, '다음 달'));
+  const grid = el('div', {className:'grid'});
+  for (const w of '일월화수목금토') grid.append(el('span', {textContent:w}));
+  for (let i = 0; i < new Date(y, m, 1).getDay(); i++) grid.append(el('span', {}));
+  const has = new Set(Object.values(items).map(i => i.day));
+  for (let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++) {
+    const day = iso(new Date(y, m, d));
+    const b = el('button', {type:'button', textContent:d,
+      className: [day === today && 'now', day === picked && 'picked', has.has(day) && 'has'].filter(Boolean).join(' ')});
+    b.onclick = () => { picked = day; render(); };
+    grid.append(b);
+  }
+  $list.append(bar, grid);
+}
+
+function render(){
+  if (composing) { pending = true; return; }
+  const a = document.activeElement, key = a && a.dataset ? a.dataset.key : null;
+  const sel = key ? [a.selectionStart, a.selectionEnd] : null;
+  const y = window.scrollY, atBottom = window.innerHeight + y >= document.documentElement.scrollHeight - 100;
+  rendering = true;
+  const today = iso(new Date());
+  shownDay = today;
+  if (!picked) picked = addDays(1);
+  if (!month) { const [py,pm] = picked.split('-').map(Number); month = new Date(py, pm - 1, 1); }
+  $list.textContent = '';
+  $list.className = view === 'cal' ? 'cal' : '';
+  if (view === 'cal') {
+    calendar(today); section(picked, today);
+    if (picked < today && !Object.values(items).some(i => i.day === picked)) $list.append(el('p', {textContent:'적은 할 일이 없어요'}));
+  }
+  else [...new Set(Object.values(items).map(i => i.day))].filter(d => d < today).sort().concat(today).forEach(d => section(d, today));
+  $list.querySelectorAll('textarea').forEach(grow);
+  if (view === 'list' && atBottom) toBottom(); else window.scrollTo(0, y);
+  if (key) {
+    const f = $list.querySelector('[data-key="'+CSS.escape(key)+'"]');
+    if (f) { f.focus({preventScroll:true}); f.setSelectionRange(...sel); }
+  }
+  rendering = false;
+}
+
+function show(next){
+  view = next; month = null;
+  for (const v of ['list','cal']) document.getElementById('tab-'+v).setAttribute('aria-pressed', v === view);
+  render();
+  if (view === 'list') toBottom(); else window.scrollTo(0, 0);
+}
+document.getElementById('tab-list').onclick = () => show('list');
+document.getElementById('tab-cal').onclick = () => show('cal');
+
+document.addEventListener('compositionstart', () => composing = true);
+document.addEventListener('compositionend', () => { composing = false; if (pending) { pending = false; setTimeout(render, 0); } });
+const refresh = () => { if (!document.hidden && iso(new Date()) !== shownDay) { document.activeElement.blur(); setTimeout(render, 50); } };
+document.addEventListener('visibilitychange', refresh);
+window.addEventListener('pageshow', refresh);
+setInterval(refresh, 30000);
+
+try { items = JSON.parse(localStorage.getItem(KEY)) || {}; } catch(e) {}
+ready = true; render(); toBottom();
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+
+const flush = () => Object.keys(drafts).forEach(add);
+const plain = day => { const [y,m,d] = day.split('-').map(Number); return y+'년 '+m+'월 '+d+'일 ('+'일월화수목금토'[new Date(y,m-1,d).getDay()]+')'; };
+const of = day => Object.values(items).filter(i => i.day === day).sort((a,b) => a.at - b.at);
+const cancelled = e => e && e.name === 'AbortError';
+
+document.getElementById('share').onclick = async () => {
+  flush();
+  const day = iso(new Date()), list = of(day);
+  if (!list.length) { $status.textContent = '오늘 적은 할 일이 없어요'; return; }
+  const text = plain(day) + '\n' + list.map(i => (i.done ? '✅ ' : '⬜ ') + i.text).join('\n');
+  try {
+    if (navigator.share) await navigator.share({text});
+    else { await navigator.clipboard.writeText(text); $status.textContent = '복사했어요'; }
+  } catch(e) { if (!cancelled(e)) $status.textContent = '공유하지 못했어요'; }
+};
+
+// 글자를 그림으로 그려 담아서 글꼴 파일 없이도 한글이 깨지지 않는다
+function pages(){
+  const W = 1240, H = 1754, M = 110, out = [];
+  let c, g, y;
+  const page = () => { c = document.createElement('canvas'); c.width = W; c.height = H; g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0,0,W,H); g.textBaseline = 'middle'; out.push(c); y = M; };
+  const font = (size, bold) => g.font = (bold ? '700 ' : '400 ') + size + 'px -apple-system, "Apple SD Gothic Neo", sans-serif';
+  page();
+  for (const day of [...new Set(Object.values(items).map(i => i.day))].sort()) {
+    if (y + 140 > H - M) page();
+    font(36, true); g.fillStyle = '#1c1c1e'; g.fillText(plain(day), M, y + 20); y += 70;
+    for (const i of of(day)) {
+      font(30);
+      const lines = [''];
+      for (const ch of i.text) {
+        if (ch === '\n' || g.measureText(lines[lines.length-1] + ch).width > W - 2*M - 60) lines.push('');
+        if (ch !== '\n') lines[lines.length-1] += ch;
+      }
+      lines.forEach((line, n) => {
+        if (y + 46 > H - M) page();
+        font(30);
+        if (n === 0) {
+          g.lineWidth = 3; g.beginPath(); g.arc(M + 15, y + 20, 14, 0, 7);
+          if (i.done) { g.fillStyle = '#d99a00'; g.fill(); g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(M+8,y+20); g.lineTo(M+13,y+26); g.lineTo(M+23,y+14); g.stroke(); }
+          else { g.strokeStyle = '#8e8e93'; g.stroke(); }
+        }
+        g.fillStyle = i.done ? '#8e8e93' : '#1c1c1e'; g.fillText(line, M + 50, y + 20);
+        if (i.done) g.fillRect(M + 50, y + 20, g.measureText(line).width, 3);
+        y += 46;
+      });
+      y += 8;
+    }
+    y += 36;
+  }
+  return out;
+}
+
+function makePdf(canvases){
+  const enc = new TextEncoder(), parts = [], offsets = [];
+  let length = 0;
+  const push = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); length += b.length; };
+  const obj = (n, ...body) => { offsets[n] = length; push(n + ' 0 obj\n'); body.forEach(push); push('\nendobj\n'); };
+  push('%PDF-1.4\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, '<< /Type /Pages /Count ' + canvases.length + ' /Kids [' + canvases.map((_, i) => (3 + i*3) + ' 0 R').join(' ') + '] >>');
+  canvases.forEach((c, i) => {
+    const n = 3 + i*3, jpg = Uint8Array.from(atob(c.toDataURL('image/jpeg', 0.9).split(',')[1]), ch => ch.charCodeAt(0));
+    const draw = 'q 595 0 0 842 0 0 cm /I Do Q';
+    obj(n, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /I ' + (n+2) + ' 0 R >> >> /Contents ' + (n+1) + ' 0 R >>');
+    obj(n+1, '<< /Length ' + draw.length + ' >>\nstream\n' + draw + '\nendstream');
+    obj(n+2, '<< /Type /XObject /Subtype /Image /Width ' + c.width + ' /Height ' + c.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpg.length + ' >>\nstream\n', jpg, '\nendstream');
+  });
+  const xref = length, size = offsets.length;
+  push('xref\n0 ' + size + '\n0000000000 65535 f \n');
+  for (let n = 1; n < size; n++) push(String(offsets[n]).padStart(10, '0') + ' 00000 n \n');
+  push('trailer\n<< /Size ' + size + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF');
+  return new Blob(parts, {type:'application/pdf'});
+}
+
+document.getElementById('pdf').onclick = async () => {
+  flush();
+  if (!Object.keys(items).length) { $status.textContent = '아직 적은 할 일이 없어요'; return; }
+  try {
+    const name = '투두_' + iso(new Date()) + '.pdf';
+    const file = new File([makePdf(pages())], name, {type:'application/pdf'});
+    if (navigator.canShare && navigator.canShare({files:[file]})) await navigator.share({files:[file]});
+    else { const url = URL.createObjectURL(file); el('a', {href:url, download:name}).click(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+  } catch(e) { if (!cancelled(e)) $status.textContent = 'PDF를 만들지 못했어요. 한 번 더 눌러 주세요.'; }
+};
+</script>
+</body>
+</html>
