@@ -19,7 +19,18 @@ main{max-width:560px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top))
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
-<body>
+<body class="booting">
+<section id="login">
+<form id="login-form">
+  <h1>투두</h1>
+  <p class="hint">로그인하면 폰, 맥북, 아이패드에서 같은 목록을 쓸 수 있어요.</p>
+  <input class="field" id="login-email" type="email" name="email" autocomplete="username" inputmode="email" autocapitalize="off" autocorrect="off" placeholder="이메일" aria-label="이메일" required>
+  <input class="field" id="login-pw" type="password" name="password" autocomplete="current-password" placeholder="비밀번호" aria-label="비밀번호" required>
+  <button class="primary" id="login-btn" type="submit">로그인</button>
+  <button class="link" id="login-reset" type="button">비밀번호를 잊었어요</button>
+  <p id="login-msg" role="alert"></p>
+</form>
+</section>
 <main>
 <style>
 header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:4px}
@@ -31,6 +42,8 @@ h1{font-size:32px;margin:0}
   <div class="actions"><button type="button" id="share">오늘 공유</button><button type="button" id="pdf">전체 PDF</button></div>
 </header>
 <p id="status" role="status"></p>
+<div id="account"></div>
+<div id="notice"></div>
 <style>
 h2{font-size:15px;margin:22px 0 4px;color:var(--sub);font-weight:600}
 h2.today{color:var(--accent);font-size:19px}
@@ -65,13 +78,36 @@ nav button[aria-pressed="true"]{color:var(--accent);font-weight:700}
 .grid button.picked{background:var(--accent);color:var(--bg)}
 .grid button.has::after{content:"";position:absolute;left:50%;bottom:4px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:currentColor}
 </style>
+<style>
+body.booting main,body.booting nav,body.anon main,body.anon nav{display:none}
+#login{display:none;min-height:100vh;min-height:100dvh;align-items:center;justify-content:center;padding:24px}
+body.anon #login{display:flex}
+#login form{display:block;width:100%;max-width:360px;border:0;padding:0}
+#login h1{margin-bottom:6px}
+.hint{color:var(--sub);font-size:15px;margin:0 0 20px}
+.field{display:block;width:100%;font:inherit;font-size:17px;color:var(--fg);background:transparent;border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 10px}
+.primary{display:block;width:100%;font:inherit;font-weight:700;color:#1c1c1e;background:var(--accent);border:0;border-radius:10px;padding:13px;cursor:pointer}
+.primary:disabled{opacity:.5}
+.link{display:block;margin:14px auto 0;font:inherit;font-size:14px;color:var(--sub);background:none;border:0;padding:6px;cursor:pointer}
+#login-msg{color:#d70015;font-size:14px;min-height:20px;margin:10px 0 0;text-align:center}
+@media (prefers-color-scheme:dark){#login-msg{color:#ff6961}}
+#account{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;color:var(--sub);min-height:22px}
+#account span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#account button,#notice button{font:inherit;font-size:13px;color:var(--accent);background:none;border:0;padding:4px 6px;cursor:pointer}
+#notice:empty{display:none}
+#notice{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;font-size:14px}
+#notice button{font-size:14px;font-weight:700;padding:8px 10px 2px 0}
+</style>
 <nav>
   <button type="button" id="tab-list" aria-pressed="true">할 일</button>
   <button type="button" id="tab-cal" aria-pressed="false">캘린더</button>
 </nav>
+<script src="firebase-bundle.js"></script>
 <script>
-const $list = document.getElementById('list'), $status = document.getElementById('status');
-const KEY = 'todo-memo-v1';
+const $list = document.getElementById('list'), $status = document.getElementById('status'), $acct = document.getElementById('account'), $notice = document.getElementById('notice');
+const KEY = 'todo-memo-v1', IMPORTED = 'todo-import-done';
+const FB = window.FB;
+let uid = null, email = '', unsub = null, syncText = '', importAsked = false;
 let items = {}, ready = false, composing = false, pending = false, rendering = false;
 let shownDay = '';
 const drafts = {};
@@ -84,9 +120,18 @@ function label(day){
   return day === iso(now) ? '오늘 · '+base : day === iso(next) ? '내일 · '+base : base;
 }
 
-function save(){
-  try { localStorage.setItem(KEY, JSON.stringify(items)); $status.textContent = ''; }
-  catch(e) { $status.textContent = '저장이 안 됐어요. 저장 공간을 확인해 주세요.'; }
+function put(id){
+  if (!FB || !uid) return;
+  const op = items[id] ? FB.setDoc(FB.ref(uid, id), items[id]) : FB.deleteDoc(FB.ref(uid, id));
+  op.catch(e => { $status.textContent = e && e.code === 'permission-denied' ? '저장 권한이 없어요. 다시 로그인해 주세요.' : '저장하지 못했어요. 잠시 뒤 다시 해 주세요.'; });
+}
+
+function account(){
+  $acct.textContent = '';
+  if (!uid) return;
+  const b = el('button', {type:'button', textContent:'로그아웃'});
+  b.onclick = () => FB.signOut();
+  $acct.append(el('span', {textContent: email + (syncText ? ' · ' + syncText : '')}), b);
 }
 
 function add(day){
@@ -95,7 +140,7 @@ function add(day){
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2,7);
   items[id] = {day, text, done:false, at:Date.now()};
   drafts[day] = '';
-  save(); render();
+  put(id); render();
 }
 
 function el(tag, props){ return Object.assign(document.createElement(tag), props); }
@@ -117,10 +162,10 @@ function section(day, today){
       const li = el('li', {className: i.done ? 'done' : ''});
       const b = el('button', {className:'check', type:'button', textContent: i.done ? '✓' : '', disabled:!ready});
       b.setAttribute('aria-label', i.done ? '완료 취소' : '완료'); b.setAttribute('aria-pressed', i.done);
-      b.onclick = () => { items[id] = {...items[id], done:!items[id].done}; save(); render(); };
+      b.onclick = () => { items[id] = {...items[id], done:!items[id].done}; put(id); render(); };
       const t = field(id, i.text, '할 일');
       t.oninput = () => { grow(t); if (!items[id]) return; items[id] = {...items[id], text:t.value}; };
-      t.onchange = () => { if (!items[id]) return; if (!t.value.trim()) delete items[id]; save(); render(); };
+      t.onchange = () => { if (!items[id]) return; if (!t.value.trim()) delete items[id]; put(id); render(); };
       t.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); t.blur(); } };
       li.append(b, t); ul.append(li);
     });
@@ -199,8 +244,85 @@ document.addEventListener('visibilitychange', refresh);
 window.addEventListener('pageshow', refresh);
 setInterval(refresh, 30000);
 
-try { items = JSON.parse(localStorage.getItem(KEY)) || {}; } catch(e) {}
-ready = true; render(); toBottom();
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const authError = e => ({
+  'auth/invalid-credential':'이메일이나 비밀번호가 맞지 않아요.',
+  'auth/wrong-password':'이메일이나 비밀번호가 맞지 않아요.',
+  'auth/user-not-found':'이메일이나 비밀번호가 맞지 않아요.',
+  'auth/invalid-email':'이메일 형식이 맞지 않아요.',
+  'auth/network-request-failed':'인터넷 연결을 확인해 주세요.',
+  'auth/too-many-requests':'시도가 너무 많아요. 잠시 뒤에 다시 해 주세요.',
+  'auth/user-disabled':'사용이 중지된 계정이에요.'
+}[e && e.code] || '로그인하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+
+function offerImport(){
+  if (importAsked || !uid) return;
+  importAsked = true;
+  let local = {}, done = false;
+  try { local = JSON.parse(localStorage.getItem(KEY)) || {}; done = !!localStorage.getItem(IMPORTED); } catch(e) {}
+  const mine = Object.entries(local).filter(([,v]) => v && DAY.test(v.day) && typeof v.text === 'string' && v.text.trim());
+  if (!mine.length || done) return;
+  const finish = msg => { try { localStorage.setItem(IMPORTED, '1'); } catch(e) {} $notice.textContent = ''; $status.textContent = msg; };
+  const yes = el('button', {type:'button', textContent:'가져오기'}), no = el('button', {type:'button', textContent:'건너뛰기'});
+  yes.onclick = () => {
+    mine.forEach(([id,v]) => { items[id] = {day:v.day, text:v.text, done:!!v.done, at:Number(v.at) || Date.now()}; put(id); });
+    finish(mine.length + '개를 가져왔어요'); render();
+  };
+  no.onclick = () => finish('');
+  $notice.append(el('span', {textContent:'이 기기에 저장된 기록 ' + mine.length + '개가 있어요. 이 계정으로 가져올까요?'}), el('br', {}), yes, no);
+}
+
+function listen(){
+  let first = true;
+  unsub = FB.onSnapshot(FB.todos(uid), {includeMetadataChanges:true}, snap => {
+    const m = snap.metadata;
+    syncText = !navigator.onLine || m.fromCache ? '오프라인 · 연결되면 자동 저장' : m.hasPendingWrites ? '동기화 중' : '동기화됨';
+    if (!first && snap.docChanges().length === 0) { account(); return; }
+    const next = {};
+    snap.docs.forEach(d => {
+      const v = d.data();
+      if (v && DAY.test(v.day) && typeof v.text === 'string') next[d.id] = {day:v.day, text:v.text, done:!!v.done, at:Number(v.at) || 0};
+    });
+    const a = document.activeElement, k = a && a.dataset ? a.dataset.key : null;
+    if (k && items[k] && next[k]) next[k].text = items[k].text;
+    items = next; ready = true; first = false;
+    account(); offerImport(); render();
+  }, () => { $status.textContent = '불러오지 못했어요. 앱을 다시 열어 주세요.'; });
+}
+
+const $loginMsg = document.getElementById('login-msg'), $loginBtn = document.getElementById('login-btn');
+const $loginEmail = document.getElementById('login-email'), $loginPw = document.getElementById('login-pw');
+document.getElementById('login-form').onsubmit = async e => {
+  e.preventDefault();
+  if (!FB) { $loginMsg.textContent = '앱 파일을 불러오지 못했어요. 인터넷을 켜고 다시 열어 주세요.'; return; }
+  $loginMsg.textContent = ''; $loginBtn.disabled = true;
+  try { await FB.signIn($loginEmail.value.trim(), $loginPw.value); $loginPw.value = ''; }
+  catch(err) { $loginMsg.textContent = authError(err); }
+  $loginBtn.disabled = false;
+};
+document.getElementById('login-reset').onclick = async () => {
+  const v = $loginEmail.value.trim();
+  if (!FB || !v) { $loginMsg.textContent = '위 칸에 이메일을 먼저 적어 주세요.'; return; }
+  try { await FB.resetPassword(v); $loginMsg.textContent = '재설정 메일을 보냈어요. 스팸함도 확인해 주세요.'; }
+  catch(err) { $loginMsg.textContent = authError(err); }
+};
+window.addEventListener('online', account);
+window.addEventListener('offline', () => { syncText = '오프라인 · 연결되면 자동 저장'; account(); });
+
+if (!FB) { document.body.className = 'anon'; $loginMsg.textContent = '앱 파일을 불러오지 못했어요. 인터넷을 켜고 다시 열어 주세요.'; }
+else FB.onAuthStateChanged(user => {
+  if (unsub) { unsub(); unsub = null; }
+  items = {}; ready = false; importAsked = false; syncText = '';
+  Object.keys(drafts).forEach(k => delete drafts[k]);
+  $notice.textContent = ''; $status.textContent = '';
+  document.body.className = user ? '' : 'anon';
+  if (user) {
+    uid = user.uid; email = user.email || '';
+    account(); render(); listen();
+    setTimeout(() => { if (uid && !ready) { ready = true; render(); } }, 4000);
+    toBottom();
+  } else { uid = null; email = ''; account(); render(); }
+}, () => { document.body.className = 'anon'; });
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 
